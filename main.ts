@@ -31,6 +31,15 @@
 //   something on; and the tonight/morning two-beat gives it rhythm and makes
 //   it easy to remember and repeat. No journey, chapter, or silver-lining
 //   language anywhere.
+// v3 (2026-12-08, same sentence, code change only): gate validation moved
+//   OUT of the per-directory retry loop so it runs exactly once, up front
+//   (fail fast). In v2, validate() was called inside the loop after
+//   mkdirSync, so a gate failure was swallowed as a write error, retried
+//   pointlessly against every candidate dir, and finally reported as a
+//   confusing "could not write entry.txt" error. Validating once before
+//   the loop reports a gate failure immediately and correctly, and the
+//   loop now retries only genuine write failures. Sentence, gate rules,
+//   read-back assert, and output-dir fallback order are unchanged.
 // ---------------------------------------------------------------------------
 // ORIGINALITY SWEEP (2026-12-08, before writing v2)
 //   - Competition detail (fresh GET /api/competitions/<slug>, 19:38 WIB):
@@ -88,11 +97,14 @@ function outputDir(): string {
     "./output",
   ].filter((d): d is string => typeof d === "string" && d.length > 0);
   const errors: unknown[] = [];
+  // v3: validate once, up front — a gate failure is a sentence problem, not
+  // a write problem, so it must fail fast instead of being retried (and
+  // misreported) against every candidate directory.
+  validate(SENTENCE);
   for (const dir of candidates) {
     try {
       mkdirSync(dir, { recursive: true });
       const target = join(dir, "entry.txt");
-      validate(SENTENCE);
       writeFileSync(target, SENTENCE, "utf8");
       // Read-back assert: what is on disk must be byte-identical to the
       // validated sentence, or the run fails loudly instead of shipping a
