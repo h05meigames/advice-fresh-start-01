@@ -40,6 +40,14 @@
 //   the loop reports a gate failure immediately and correctly, and the
 //   loop now retries only genuine write failures. Sentence, gate rules,
 //   read-back assert, and output-dir fallback order are unchanged.
+// v4 (2026-12-08, same sentence, code change only): the entry.txt write is
+//   now atomic — the sentence is written to a temp file in the same
+//   directory, then renameSync moves it into place. A crash mid-write can
+//   therefore never leave a partial entry.txt behind: the target is either
+//   the old complete file or the new complete file, never a half-written
+//   one. Same-directory rename is atomic on POSIX and on Windows. Sentence,
+//   gate rules, read-back assert, and output-dir fallback order are
+//   unchanged.
 // ---------------------------------------------------------------------------
 // ORIGINALITY SWEEP (2026-12-08, before writing v2)
 //   - Competition detail (fresh GET /api/competitions/<slug>, 19:38 WIB):
@@ -57,7 +65,7 @@
 //     judge brief's own warnings (journeys, chapters, silver linings).
 // ---------------------------------------------------------------------------
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // The entry: one sentence, one line, 110 characters.
@@ -105,7 +113,12 @@ function outputDir(): string {
     try {
       mkdirSync(dir, { recursive: true });
       const target = join(dir, "entry.txt");
-      writeFileSync(target, SENTENCE, "utf8");
+      // v4: atomic write — write to a temp file in the SAME directory, then
+      // rename into place, so a crash mid-write can never leave a partial
+      // entry.txt behind. Same-directory rename is atomic.
+      const temp = join(dir, `.entry.txt.tmp-${process.pid}`);
+      writeFileSync(temp, SENTENCE, "utf8");
+      renameSync(temp, target);
       // Read-back assert: what is on disk must be byte-identical to the
       // validated sentence, or the run fails loudly instead of shipping a
       // half-written or re-encoded file.
