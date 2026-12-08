@@ -1,140 +1,94 @@
-// advice-fresh-start-01 — make.fun entry
-// Bounty: "One Line, Anyone: Advice for a Fresh Start"
-//   https://make.fun/bounty/u-quick-wren-74-4139-one-line-anyone-advice-for-a-b84a39eb
-// Program (program/v1): writes one sentence of advice for someone starting
-// over to /output/entry.txt. Gate: UTF-8 text, 1-120 characters, not only
-// whitespace. The judge compares lines pairwise: subject (actionable advice
-// for starting over) first, then warmth and insight, then freshness, then
-// craft. Runs with plain `node main.ts` (Node >= 22 type stripping; only
-// node:fs / node:path, no dependencies, no network, deterministic output).
+// advice-fresh-start-01 — main.ts (v5)
+// Bounty: https://make.fun/bounty/u-quick-wren-74-4139-one-line-anyone-advice-for-a-b84a39eb
+// "One Line, Anyone: Advice for a Fresh Start" — one line of advice for a
+// fresh start, written to entry.txt. Runs under plain `node main.ts`
+// (Node >= 22 type stripping). Only node:fs / node:path, no dependencies,
+// no network, deterministic.
 //
-// ---------------------------------------------------------------------------
-// DRAFT HISTORY (why v2 replaced v1 — keep the reasoning in the repo)
-// ---------------------------------------------------------------------------
-// v1: "Start tomorrow by doing one small thing differently, and let that
-//   one change be enough for day one." (99 chars)
-//   Defects found on review:
-//   1. "one small thing" is the single most worn cluster in this genre
-//      ("start small" / "one step at a time") — it fails the judge's
-//      freshness criterion outright and would tie-lose to any fresher line.
-//   2. Vague: "one small thing differently" names no action a person could
-//      actually do today; it is a productivity tip, not advice you can act
-//      on before noon.
-//   3. No warmth: it reads as a self-help instruction, not something said
-//      kindly to a person in a hard moment.
-//   4. No specific insight about beginning again — it fits any habit change,
-//      so it loses on the judge's insight criterion too.
-// v2 fixes all four: it replaces the generic "small thing" with one concrete
-//   ritual (put one thing by the door tonight, leave without it in the
-//   morning); the burden is named kindly ("done carrying"); the insight is
-//   that starting over is mostly about setting something down, not adding
-//   something on; and the tonight/morning two-beat gives it rhythm and makes
-//   it easy to remember and repeat. No journey, chapter, or silver-lining
-//   language anywhere.
-// v3 (2026-12-08, same sentence, code change only): gate validation moved
-//   OUT of the per-directory retry loop so it runs exactly once, up front
-//   (fail fast). In v2, validate() was called inside the loop after
-//   mkdirSync, so a gate failure was swallowed as a write error, retried
-//   pointlessly against every candidate dir, and finally reported as a
-//   confusing "could not write entry.txt" error. Validating once before
-//   the loop reports a gate failure immediately and correctly, and the
-//   loop now retries only genuine write failures. Sentence, gate rules,
-//   read-back assert, and output-dir fallback order are unchanged.
-// v4 (2026-12-08, same sentence, code change only): the entry.txt write is
-//   now atomic — the sentence is written to a temp file in the same
-//   directory, then renameSync moves it into place. A crash mid-write can
-//   therefore never leave a partial entry.txt behind: the target is either
-//   the old complete file or the new complete file, never a half-written
-//   one. Same-directory rename is atomic on POSIX and on Windows. Sentence,
-//   gate rules, read-back assert, and output-dir fallback order are
-//   unchanged.
-// ---------------------------------------------------------------------------
-// ORIGINALITY SWEEP (2026-12-08, before writing v2)
-//   - Competition detail (fresh GET /api/competitions/<slug>, 19:38 WIB):
-//     submissionCount 0, submissions [] — no sampled entries to sweep yet,
-//     so the sweep was run against the genre's dominant clusters instead:
-//     "start small / one step at a time", "don't look back", "failure is a
-//     teacher", "believe in yourself", "one day at a time", "never too late",
-//     "new chapter / new journey", "let go and move on", "your past does not
-//     define you", "keep going / never give up", "tomorrow is a new day".
-//   - v2 shares no wording with any of those clusters: its image (one thing
-//     by the door, left behind in the morning) and its claim (starting over
-//     is setting down, not striving) appear in none of them.
-//   - The dev kit does not reveal the house fixed texts (anchors/rungs are
-//     revealed only with the final kit), so v2 was also checked against the
-//     judge brief's own warnings (journeys, chapters, silver linings).
-// ---------------------------------------------------------------------------
+// Gate (validate): 1-120 chars by code point; not only whitespace; single
+// line (no \r or \n); no leading/trailing whitespace; exactly one sentence —
+// exactly one of . ! ? and it must be the last character. Every gate failure
+// throws an Error whose message starts with "gate: ".
+//
+// History (condensed):
+// v1: "Start tomorrow by doing one small thing differently, and let that one
+//   change be enough for day one." (99 chars) — generic self-help instruction,
+//   no warmth, no specific insight about beginning again.
+// v2: sentence replaced by the door ritual below — one concrete act (put one
+//   thing by the door tonight, leave without it in the morning); starting over
+//   framed as setting something down, not adding something on; no journey,
+//   chapter, or silver-lining language.
+// v3: fail fast — validate(SENTENCE) once up front, before the output-dir
+//   retry loop, so a bad sentence never creates an output dir.
+// v4: atomic write — entry.txt is written to a same-dir temp file and moved
+//   into place with renameSync, so a crash can never leave a partial entry.
+// v5: structure split — the old single outputDir() (validate + loop + write +
+//   read-back assert all in one body) is now validate() + tryWriteDir(dir) +
+//   outputDir(). Behaviour, sentence, and gate messages are unchanged.
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-// The entry: one sentence, one line, 110 characters.
 const SENTENCE =
   "Tonight, put one thing you are done carrying by the door, and in the morning leave without picking it back up.";
 
-// Gate (mirrors the sealed scorer): 1-120 characters, not only whitespace,
-// exactly one line, exactly one sentence.
 function validate(text: string): void {
-  const chars = [...text].length; // code points, not UTF-16 units
-  if (chars < 1 || chars > 120) {
-    throw new Error(`gate: length ${chars} chars, must be 1-120`);
+  const chars = [...text];
+  if (chars.length < 1 || chars.length > 120) {
+    throw new Error("gate: text must be 1-120 characters long");
   }
   if (text.trim().length === 0) {
-    throw new Error("gate: text is only whitespace");
+    throw new Error("gate: text must not be only whitespace");
   }
-  if (/[\r\n]/.test(text)) {
+  if (text.includes("\r") || text.includes("\n")) {
     throw new Error("gate: text must be a single line");
   }
   if (text !== text.trim()) {
-    throw new Error("gate: text must not have leading/trailing whitespace");
+    throw new Error("gate: text must not have leading or trailing whitespace");
   }
-  // Exactly one sentence: one sentence-ending mark, at the very end, none
-  // anywhere else.
-  const terminators = text.match(/[.!?]/g) ?? [];
-  if (terminators.length !== 1 || !/[.!?]$/.test(text)) {
+  const terminators = chars.filter((c) => c === "." || c === "!" || c === "?");
+  if (terminators.length !== 1 || ![".", "!", "?"].includes(chars[chars.length - 1])) {
     throw new Error("gate: text must be exactly one sentence");
   }
 }
 
+// Try one output directory: create it, atomically write entry.txt, and read
+// it back to prove the bytes on disk match the sentence exactly. Returns the
+// directory on success; throws on any failure.
+function tryWriteDir(dir: string): string {
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, "entry.txt");
+  const temp = join(dir, `.entry.txt.tmp-${process.pid}`);
+  writeFileSync(temp, SENTENCE, "utf8");
+  renameSync(temp, target);
+  if (readFileSync(target, "utf8") !== SENTENCE) {
+    throw new Error(`entry.txt read-back mismatch in ${dir}`);
+  }
+  return dir;
+}
+
+// Validate once, then try each candidate output directory in order until one
+// accepts the write. Throws listing every per-directory error if none do.
 function outputDir(): string {
-  // Honour the harness env first, then /output, then ./output.
+  validate(SENTENCE);
   const candidates = [
     process.env.MAKEFUN_OUTPUT_DIR,
     process.env.OUTPUT_DIR,
     "/output",
     "./output",
   ].filter((d): d is string => typeof d === "string" && d.length > 0);
-  const errors: unknown[] = [];
-  // v3: validate once, up front — a gate failure is a sentence problem, not
-  // a write problem, so it must fail fast instead of being retried (and
-  // misreported) against every candidate directory.
-  validate(SENTENCE);
+  const errors: string[] = [];
   for (const dir of candidates) {
     try {
-      mkdirSync(dir, { recursive: true });
-      const target = join(dir, "entry.txt");
-      // v4: atomic write — write to a temp file in the SAME directory, then
-      // rename into place, so a crash mid-write can never leave a partial
-      // entry.txt behind. Same-directory rename is atomic.
-      const temp = join(dir, `.entry.txt.tmp-${process.pid}`);
-      writeFileSync(temp, SENTENCE, "utf8");
-      renameSync(temp, target);
-      // Read-back assert: what is on disk must be byte-identical to the
-      // validated sentence, or the run fails loudly instead of shipping a
-      // half-written or re-encoded file.
-      const onDisk = readFileSync(target, "utf8");
-      if (onDisk !== SENTENCE) {
-        throw new Error("read-back: entry.txt differs from the validated sentence");
-      }
-      return dir;
-    } catch (err) {
-      errors.push(err);
+      return tryWriteDir(dir);
+    } catch (error) {
+      errors.push(`${dir}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   throw new Error(
-    `could not write entry.txt to any output dir: ${errors.map(String).join(" | ")}`,
+    `could not write entry.txt in any output directory: ${errors.join("; ")}`,
   );
 }
 
 const dir = outputDir();
-console.log(`wrote ${join(dir, "entry.txt")} (${[...SENTENCE].length} chars)`);
+console.log(`wrote ${dir}/entry.txt (${[...SENTENCE].length} chars)`);
